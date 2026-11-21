@@ -52,7 +52,7 @@ Nine habits that survived daily use of Claude Code across several machines and m
 
 ## 7. Multi-machine idempotence
 
-**What.** The same config repo is checked out on every machine. Every script, hook and setting is idempotent, and a marker file (`~/.config/<you>/machine-profile`) selects a profile where machines must differ. Usernames differ across machines, so synced config never contains a literal `/Users/<name>`; it uses `$HOME`, or is rendered per machine where the consumer cannot expand it.
+**What.** The same config repo is checked out on every machine. Every script, hook and setting is idempotent, and every machine has the same target state. Usernames differ across machines, so synced config never contains a literal `/Users/<name>`; it uses `$HOME`, or is rendered per machine where the consumer cannot expand it.
 
 **Why.** Drift is silent. A hook that assumes one machine's paths fails on the next with no error a user will see for weeks.
 
