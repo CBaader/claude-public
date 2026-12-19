@@ -724,9 +724,11 @@ A marketplace is a catalogue of plugins. Two steps: add the marketplace, then in
 
 ```
 > /plugin install github@claude-plugins-official
-> /plugin marketplace add anthropics/claude-plugins-community
-> /plugin install <name>@claude-community
+> /plugin marketplace add <owner>/<repo>
+> /plugin install <name>@<marketplace>
 ```
+
+Plugins you add to your Claude account at [claude.ai/plugins](https://claude.ai/plugins) arrive in Claude Code by themselves at the next start. Anthropic's earlier community marketplace, `claude-plugins-community`, is deprecated.
 
 `/plugin` with no argument opens the plugin manager; `list`, `install`, `enable` and `disable` act directly. The same commands exist outside a session as `claude plugin ...`. Installed plugins are recorded under `enabledPlugins` in your settings file and extra marketplaces under `extraKnownMarketplaces`, so a team can pin both in the project's `.claude/settings.json`.
 
