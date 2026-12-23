@@ -553,7 +553,7 @@ A hook receives a JSON description of the event on standard input, so the file p
 
 ### Pre-Built Hook: Dangerous Command Blocker
 
-Want to skip permission prompts but still block dangerous commands like `rm -rf`? See the [dangerous-command-blocker](hooks/dangerous-command-blocker.py) in this repo for a multi-level safety hook that protects uncommitted work, blocks catastrophic commands, and warns on suspicious patterns.
+Want to skip permission prompts but still block dangerous commands like `rm -rf`? See the [dangerous-command-blocker](hooks/dangerous-command-blocker.py) in this repo for a multi-level safety hook that protects uncommitted work and critical files and blocks catastrophic commands. Copy `hooks/shell_words.py` with it.
 
 ### For Beginners
 

@@ -12,17 +12,21 @@ forces a merge/rebase is created the moment you commit on a stale base. A
 rejected push is non-destructive but too late — the messy history already exists.
 
 Contract: exit 2 blocks the tool call and feeds stderr back to Claude; exit 0
-allows. Fail-OPEN on every ambiguity (can't resolve repo, no upstream, offline,
-fetch timeout) — blocking real work is worse than the rare miss.
-
+allows. A branch without an upstream of its own is compared with origin/main.
+Fail-OPEN on every ambiguity (can't resolve repo, nothing to compare with, offline,
+fetch timeout, an error in this file) — blocking real work is worse than the rare miss.
 """
 
 import json
 import os
-import shlex
 import subprocess
 import sys
 import time
+
+try:
+    from shell_words import CARRIERS, arguments, commands, resolve, without_assignments
+except Exception:
+    sys.exit(0)     # fail open, like every other doubt here; the command blocker says what to restore
 
 FETCH_THROTTLE_S = 120   # skip fetch if the stamp is fresher than this
 FETCH_TIMEOUT_S = 8      # give up on a slow/offline fetch and fail open
@@ -32,21 +36,6 @@ GIT_TIMEOUT_S = 5        # local git plumbing calls
 def is_git(token):
     """True if a token invokes git (git, /usr/bin/git, \\git, etc.)."""
     return token == 'git' or os.path.basename(token.lstrip('\\')) == 'git'
-
-
-def split_segments(tokens):
-    """Split a token list into command segments on shell operators."""
-    segments, current = [], []
-    for tok in tokens:
-        if tok in ('&&', '||', ';', '|', '&'):
-            if current:
-                segments.append(current)
-            current = []
-        else:
-            current.append(tok)
-    if current:
-        segments.append(current)
-    return segments
 
 
 def parse_git_segment(seg):
@@ -86,32 +75,21 @@ def parse_git_segment(seg):
     return None
 
 
-def find_gated_target(command, base_cwd):
+def gated_targets(command, base_cwd):
     """
-    Walk the whole command. Return (subcommand, repo_dir) for the first
-    commit/push found, resolving repo dir from `-C`, a running `cd`, or cwd.
-    Return None if no commit/push present.
+    Walk the whole command. Return [(subcommand, repo_dir)] for every commit and
+    push in it, with the repo dir from `-C` or the folder the command runs in.
     """
-    try:
-        tokens = shlex.split(command)
-    except ValueError:
-        return None
-
-    cwd = base_cwd
-    for seg in split_segments(tokens):
-        # A `cd <path>` segment shifts cwd for later segments in the chain.
-        if seg and seg[0] == 'cd' and len(seg) >= 2 and not seg[1].startswith('-'):
-            cwd = os.path.abspath(os.path.join(cwd, os.path.expanduser(seg[1])))
-            continue
-        parsed = parse_git_segment(seg)
+    targets = []
+    for words, folder, *_ in commands(command, base_cwd):
+        words = without_assignments(arguments(words))
+        if words and os.path.basename(words[0]) in CARRIERS:  # time git push, sudo git push
+            words = words[next((k for k, w in enumerate(words) if is_git(w)), 0):]
+        parsed = parse_git_segment(words)
         if parsed:
             subcmd, override = parsed
-            if override:
-                repo_dir = os.path.abspath(os.path.join(cwd, os.path.expanduser(override)))
-            else:
-                repo_dir = cwd
-            return (subcmd, repo_dir)
-    return None
+            targets.append((subcmd, resolve(override or '.', folder)))
+    return targets
 
 
 def git(args, cwd, timeout=GIT_TIMEOUT_S):
@@ -137,16 +115,19 @@ def main():
     os.environ.setdefault('GIT_SSH_COMMAND',
                           'ssh -o ConnectTimeout=5 -o BatchMode=yes')
 
-    base_cwd = os.environ.get('CLAUDE_PROJECT_DIR') or os.getcwd()
-    target = find_gated_target(command, base_cwd)
-    if target is None:
-        sys.exit(0)                     # no commit/push in this command
-    subcmd, repo_dir = target
+    # The folder the shell is in now. It is not always the project folder: a cd in an
+    # earlier call carries over, so a bare `git commit` may mean a repo inside it.
+    base_cwd = data.get('cwd') or os.environ.get('CLAUDE_PROJECT_DIR') or os.getcwd()
+    checked = set()
+    for subcmd, repo_dir in gated_targets(command, base_cwd):
+        toplevel = git(['rev-parse', '--show-toplevel'], repo_dir)
+        if toplevel and toplevel not in checked:    # not a git repo → fail open
+            checked.add(toplevel)
+            check_repo(subcmd, toplevel)
 
-    toplevel = git(['rev-parse', '--show-toplevel'], repo_dir)
-    if not toplevel:
-        sys.exit(0)                     # not a git repo → fail open
 
+def check_repo(subcmd, toplevel):
+    """Exit 2 with the fix when the repo is behind its upstream; return on anything else."""
     # Throttled fetch, stamped inside .git (machine-local, never tracked).
     git_dir = git(['rev-parse', '--absolute-git-dir'], toplevel) \
         or os.path.join(toplevel, '.git')
@@ -159,7 +140,7 @@ def main():
     if not fresh:
         fetched = git(['fetch', '--quiet'], toplevel, timeout=FETCH_TIMEOUT_S)
         if fetched is None:
-            sys.exit(0)                 # offline / fetch failed → fail open
+            return                      # offline / fetch failed → fail open
         try:
             with open(stamp, 'w'):
                 pass
@@ -167,22 +148,24 @@ def main():
             pass                        # stamp is best-effort throttle only
 
     # Compare against upstream; fall back to origin/main.
+    source = ''
     behind = git(['rev-list', '--count', 'HEAD..@{u}'], toplevel)
     ahead = git(['rev-list', '--count', '@{u}..HEAD'], toplevel)
     if behind is None:
+        source = ' origin main'         # git pull has to be told, for want of an upstream
         behind = git(['rev-list', '--count', 'HEAD..origin/main'], toplevel)
         ahead = git(['rev-list', '--count', 'origin/main..HEAD'], toplevel)
     if behind is None:
-        sys.exit(0)                     # no upstream to compare → fail open
+        return                          # no upstream to compare → fail open
 
     try:
         behind_n = int(behind)
         ahead_n = int(ahead) if ahead is not None else 0
     except ValueError:
-        sys.exit(0)
+        return
 
     if behind_n == 0:
-        sys.exit(0)                     # up to date (or purely ahead) → allow
+        return                          # up to date (or purely ahead) → allow
 
     repo_name = os.path.basename(toplevel)
     print('🔒 BLOCKED: git freshness gate', file=sys.stderr)
@@ -191,14 +174,17 @@ def main():
           f'{subcmd} on a stale base would diverge your history.', file=sys.stderr)
     print('', file=sys.stderr)
     if ahead_n == 0:
-        print(f'Fix: git -C {toplevel} pull --ff-only   (clean fast-forward), '
+        print(f'Fix: git -C {toplevel} pull --ff-only{source}   (clean fast-forward), '
               f'then re-run.', file=sys.stderr)
     else:
         print(f'Fix: branches diverged ({ahead_n} ahead, {behind_n} behind) — '
-              f'--ff-only will refuse. Run: git -C {toplevel} pull --rebase, '
+              f'--ff-only will refuse. Run: git -C {toplevel} pull --rebase{source}, '
               f'then re-run.', file=sys.stderr)
     sys.exit(2)
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except Exception:
+        sys.exit(0)

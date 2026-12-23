@@ -21,9 +21,10 @@ Original commentary connecting AI alignment to established frameworks in financi
 ## Hooks
 
 - **[hooks/](hooks/)** - Pre-execution safety and point-of-action reminders (install and settings snippet in `hooks/README.md`)
-  - `dangerous-command-blocker.py` - Multi-level protection: blocks catastrophic commands, protects uncommitted work, warns on suspicious patterns
+  - `dangerous-command-blocker.py` - Multi-level protection: blocks catastrophic commands, protects uncommitted work and critical files
   - `git-freshness-gate.py` - Blocks `git commit` and `git push` when the repo is behind its upstream; fails open on any ambiguity
   - `verify-facts-reminder.py` - Injects a "do not answer from memory" reminder when a prompt asks for a time, date, price, file content or API detail
+  - `shell_words.py` - Reads a command line the way a shell does; the first two need it beside them
 
 ## Skills
 

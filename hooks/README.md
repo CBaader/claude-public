@@ -4,9 +4,11 @@ Three hooks from daily use. Two guard shell commands before they run (`PreToolUs
 
 | Hook | Event | What it does |
 |------|-------|--------------|
-| `dangerous-command-blocker.py` | PreToolUse / Bash | Blocks catastrophic commands, protects uncommitted work, warns on suspicious patterns |
+| `dangerous-command-blocker.py` | PreToolUse / Bash | Blocks catastrophic commands, protects uncommitted work and critical files |
 | `git-freshness-gate.py` | PreToolUse / Bash | Blocks `git commit` and `git push` when the repo is behind its upstream |
 | `verify-facts-reminder.py` | UserPromptSubmit | Injects a "do not answer from memory" reminder when the prompt asks for a live fact |
+
+`shell_words.py` is not a hook. It reads a command line for the two guards and has to sit in the same folder. Without it the blocker stops every command and says so, and the freshness gate lets everything through.
 
 ## How a hook talks to Claude Code
 
@@ -64,31 +66,42 @@ Take only the hooks you want; each entry is independent.
 
 ## dangerous-command-blocker.py
 
-Multi-level protection that blocks or warns about dangerous shell commands before execution.
+Multi-level protection that blocks dangerous shell commands before execution.
 
 ### Protection Levels
 
 | Level | Action | What it catches |
 |-------|--------|-----------------|
 | 0 - Uncommitted work | Blocks | `rm` on files with staged/unstaged/untracked changes in git repos |
-| 1 - Catastrophic | Blocks | `rm -rf /`, `dd if=`, fork bombs, `chmod 777 /`, remote code execution pipes |
-| 2 - Critical paths | Blocks | `rm .git/`, `rm .env`, `rm package.json`, `mv` to `/dev/null` |
-| 3 - Suspicious | Warns | `rm && chained`, wildcards, `find -delete`, `xargs rm` |
+| 1 - Catastrophic | Blocks | `rm` on `/`, the home folder or a bare wildcard, `rm` inside `bash -c`, `dd if=`, fork bombs, `chmod 777 /`, downloads piped into something that would run them |
+| 2 - Critical paths | Blocks | `rm` or `mv` on `.git/`, `.claude/`, `.env`, `package.json` and lock files, `mv` to `/dev/null` |
+
+### How it reads a command
+
+`shell_words.py` splits the line the way a shell does: quotes, comments, line breaks, `;`, pipes, subshells, `$(...)`, redirections, heredocs, `cd`, and variables set earlier in the line. So `cd src && rm notes.md; ls` checks `src/notes.md`, and a heredoc or a commit message that only mentions `rm` passes.
+
+It does not follow a loop over a variable, a brace list such as `{a,b}`, or a path that a script builds for itself. Treat the hook as a safety net, not as a sandbox.
 
 ### How Level 0 Works
 
 Before any `rm` command, the hook:
 1. Extracts file targets from the command (handles flags, paths, wildcards)
-2. For each target, runs `git status --porcelain` to check for uncommitted changes
+2. Runs `git status --porcelain` on the ones that exist, to check for uncommitted changes
 3. Blocks if any file has staged changes, unstaged modifications, or is untracked
 
 This prevents accidental deletion of work that has not been committed yet.
 
+### Downloads
+
+A download piped into `bash`, `sh`, `zsh`, `dash`, `perl` or `ruby` is always blocked. One piped into Python passes only when the program is fixed and can only read the download as data: `curl ... | python3 -c "..."` with imports such as `json`, `re` and `sys` (the list is `TEXT_MODULES` in the script), `curl ... | python3 -m json.tool`, or `curl ... | python3 parse.py`. A bare `curl ... | python3` is blocked, and so is a `-c` program that imports `subprocess` or calls `exec`. If you genuinely need to run a downloaded script, save it to a file and read it first.
+
 ### Test
 
+The hook only reads the command it is handed, so this runs nothing:
+
 ```bash
-# This should be blocked:
-claude -p "run: rm -rf /"
+echo '{"tool_input": {"command": "rm -rf /; ls"}}' | python3 dangerous-command-blocker.py; echo "exit $?"
+# prints the reason and "exit 2"
 ```
 
 ### Bypassing
@@ -97,8 +110,6 @@ If you need to run a blocked command intentionally:
 - Run it manually in your terminal (outside Claude Code)
 - Or temporarily remove the hook from settings.json
 
-Level 1 also catches `curl ... | python3` and `curl ... | sh`. If you genuinely need a pipe like that, write the script to a file first and run the file.
-
 ## git-freshness-gate.py
 
 Hard-blocks `git commit` and `git push` when the target repo is behind its upstream. Everything else flows freely: reads, edits, pulls, status, other Bash.
@@ -106,13 +117,13 @@ Hard-blocks `git commit` and `git push` when the target repo is behind its upstr
 **Why gate at commit, not just push.** In a fast-forward-only workflow the divergence that later forces a merge or rebase is created the moment you commit on a stale base. A rejected push is non-destructive but too late; the messy history already exists. On a machine you share with other sessions, or across several machines syncing through git, this is the single most common way history goes wrong.
 
 How it works:
-- Parses the command, including `git -C <dir>`, `cd <dir> && git ...` chains and global flags, to find the first `commit` or `push` and the repo it targets.
+- Parses the command, including `git -C <dir>`, `cd <dir> && git ...` chains and global flags, to find every `commit` and `push` and the repo each one targets.
 - Fetches with a 120-second throttle (a stamp file inside `.git`, never tracked) and an 8-second timeout.
-- Compares `HEAD` against `@{u}`, falling back to `origin/main`.
-- Fails **open** on every ambiguity: not a repo, no upstream, offline, fetch timeout. Blocking real work is worse than the rare miss.
+- Compares `HEAD` against `@{u}`; a branch without an upstream of its own is compared with `origin/main`.
+- Fails **open** on every ambiguity: not a repo, nothing to compare with, offline, fetch timeout. Blocking real work is worse than the rare miss.
 - On a block, prints the exact fix: `git pull --ff-only` when the branch is only behind, `git pull --rebase` when it has diverged.
 
-Uses `CLAUDE_PROJECT_DIR` as the base directory when Claude Code sets it, otherwise the current working directory.
+Starts from the folder the shell is in, which Claude Code sends as `cwd`: a `cd` in an earlier call carries over, so a bare `git commit` may mean a repo inside the project folder.
 
 ### Test
 
